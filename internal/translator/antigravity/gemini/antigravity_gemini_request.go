@@ -49,9 +49,15 @@ func ConvertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 
 	// Defense: a missing or empty contents array makes the downstream CLI-tool
 	// fixup bail out early and Antigravity reject the request with 400.
-	// Pad with a single empty user turn before that step.
-	if contents := reqDoc.Get("contents"); !contents.IsArray() || len(contents.Array()) == 0 {
-		_ = reqDoc.SetRawBytes("contents", translatorcommon.JoinRawArray([][]byte{[]byte(`{"role":"user","parts":[{"text":""}]}`)}))
+	// Pad with a single empty user turn before that step. Bodies that are already
+	// wrapped in a "request" envelope keep their turns there, so never inject a
+	// top-level contents array in that case (it would shadow request.contents).
+	contentsPath := "contents"
+	if reqDoc.Get("request").Exists() {
+		contentsPath = "request.contents"
+	}
+	if contents := reqDoc.Get(contentsPath); !contents.IsArray() || len(contents.Array()) == 0 {
+		_ = reqDoc.SetRawBytes(contentsPath, translatorcommon.JoinRawArray([][]byte{[]byte(`{"role":"user","parts":[{"text":""}]}`)}))
 	}
 
 	if _, errFixCLIToolResponse := fixCLIToolResponseDocAt(reqDoc, ""); errFixCLIToolResponse != nil {
@@ -176,7 +182,7 @@ func ConvertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 	}
 	rewriteGeminiFunctionNamesDocAt(reqDoc, "", functionNameMap)
 
-	if strings.Contains(strings.ToLower(modelName), "claude") {
+	if util.IsClaudeModel(modelName) {
 		SanitizeAntigravityClaudeGeminiRequestSignaturesDocAt(modelName, reqDoc, "")
 	} else {
 		signature.SanitizeGeminiRequestThoughtSignaturesDoc(reqDoc, "contents")
@@ -702,6 +708,7 @@ var antigravityClaudeGeminiThoughtSignaturePaths = [][]string{
 	{"function_response", "thoughtSignature"},
 	{"function_response", "thought_signature"},
 	{"extra_content", "google", "thought_signature"},
+	{"extra_content", "google", "thoughtSignature"},
 }
 
 type antigravityClaudeGeminiRawSignatureScan struct {
@@ -821,12 +828,20 @@ func hasKeyAtPath(value map[string]any, path ...string) bool {
 }
 
 func antigravityClaudeGeminiPartThoughtSignature(part map[string]any) (string, bool) {
+	fallback := ""
+	hasFallback := false
 	for _, path := range antigravityClaudeGeminiThoughtSignaturePaths {
 		if value, ok := stringAtPath(part, path...); ok {
-			return value, true
+			if strings.TrimSpace(value) != "" {
+				return value, true
+			}
+			if !hasFallback {
+				fallback = value
+				hasFallback = true
+			}
 		}
 	}
-	return "", false
+	return fallback, hasFallback
 }
 
 func deleteAntigravityClaudeGeminiPartThoughtSignatureFields(part map[string]any) {

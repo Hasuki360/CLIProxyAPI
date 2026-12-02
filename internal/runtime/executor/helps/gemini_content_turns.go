@@ -212,7 +212,17 @@ func EnsureGeminiBoundaryUserContentDoc(doc *ojson.Doc, path string) bool {
 	}
 	// Defense: an empty contents array is rejected downstream with
 	// 400 INVALID_ARGUMENT, so pad it with a single empty user turn.
+	// A body can carry its turns at either "contents" or "request.contents"
+	// depending on how far it has been wrapped, so only pad when both are empty;
+	// otherwise padding here would shadow the real turns at the other location.
 	if contents := doc.Get(path); !contents.IsArray() || len(contents.Array()) == 0 {
+		alternate := "contents"
+		if path == "contents" {
+			alternate = "request.contents"
+		}
+		if alt := doc.Get(alternate); alt.IsArray() && len(alt.Array()) > 0 {
+			return false
+		}
 		if err := doc.SetRawBytes(path, translatorcommon.JoinRawArray([][]byte{emptyGeminiUserTurnJSON})); err != nil {
 			return false
 		}
